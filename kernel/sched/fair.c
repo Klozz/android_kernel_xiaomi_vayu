@@ -193,6 +193,7 @@ unsigned int sysctl_sched_min_task_util_for_colocation = 35;
 bool sched_prefer_idle_on_input;
 unsigned int sched_task_filter_util = 35;
 unsigned int sysctl_walt_rtg_cfs_boost_prio = 99; /* disabled by default */
+unsigned int sysctl_walt_low_latency_task_boost; /* disabled by default */
 #endif
 static unsigned int __maybe_unused sched_small_task_threshold = 102;
 
