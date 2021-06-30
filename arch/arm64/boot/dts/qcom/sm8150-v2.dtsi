@@ -485,85 +485,84 @@
 };
 
 &energy_costs {
-		CPU_COST_0: core-cost0 {
-			busy-cost-data = <
-				 1708800  160
-				 1785600  167
-			>;
-			idle-cost-data = <
-				18 14 12
-			>;
-		};
+	CPU_COST_0: core-cost0 {
+		busy-cost-data = <
+			 1708800 159
+			 1785600 167
+		>;
+		idle-cost-data = <
+			18 14 12
+		>;
+	};
 
-		CPU_COST_1: core-cost1 {
-			busy-cost-data = <
-				 1401600  396
-				 1708800  469
-				 1804800  512
-				 1920000  567
-				 2016000  555
-				 2323200  789
-				 2419200  894
-			>;
-			idle-cost-data = <
-				80 60 40
-			>;
-		};
+	CPU_COST_1: core-cost1 {
+		busy-cost-data = <
+			1401600  406
+			1708800  470
+			1804800  507
+			1920000  520
+			2016000  561
+			2323200  781
+			2419200  928
+		>;
+		idle-cost-data = <
+			80 60 40
+		>;
+	};
 
-		CPU_COST_2: core-cost2 {
-			busy-cost-data = <
-				 1804800  574
-				 2016000  576
-				 2227200  730
-				 2323200  709
-				 2534400  817
-				 2841600 1121
-				 2956800 1259
-			>;
-			idle-cost-data = <
-				110 90 70
-			>;
-		};
+	CPU_COST_2: core-cost2 {
+		busy-cost-data = <
+			1804800  515
+			2016000  598
+			2227200  689
+			2323200  699
+			2534400  849
+			2841600 1111
+			2956800 1240
+		>;
+		idle-cost-data = <
+			110 90 70
+		>;
+	};
 
-		CLUSTER_COST_0: cluster-cost0 {
-			busy-cost-data = <
-				 1708800    3
-				 1785600    4
-			>;
-			idle-cost-data = <
-				3 2 1
-			>;
-		};
+	CLUSTER_COST_0: cluster-cost0 {
+		busy-cost-data = <
+			1708800    3
+			1785600    4
+		>;
+		idle-cost-data = <
+			3 2 1
+		>;
+	};
 
-		CLUSTER_COST_1: cluster-cost1 {
-			busy-cost-data = <
-				 1401600   25
-				 1708800   26
-				 1804800   27
-				 1920000   28
-				 2016000   29
-				 2323200   30
-				 2419200   32
-			>;
-			idle-cost-data = <
-				3 2 1
-			>;
-		};
+	CLUSTER_COST_1: cluster-cost1 {
+		busy-cost-data = <
+			1401600   25
+			1708800   26
+			1804800   27
+			1920000   28
+			2016000   29
+			2323200   30
+			2419200   32
+		>;
+		idle-cost-data = <
+			3 2 1
+		>;
+	};
 
-		CLUSTER_COST_2: cluster-cost2 {
-			busy-cost-data = <
-				 1804800   30
-				 2016000   33
-				 2227200   36
-				 2323200   39
-				 2534400   42
-				 2841600   46
-				 2956800   49
-			>;
-			idle-cost-data = <
-				3 2 1
-			>;
-		};
+	CLUSTER_COST_2: cluster-cost2 {
+		busy-cost-data = <
+			1804800   30
+			2016000   33
+			2227200   36
+			2323200   39
+			2534400   42
+			2841600   46
+			2956800   49
+		>;
+		idle-cost-data = <
+			3 2 1
+		>;
 	};
 
 #include "sm8150-gpu-v2.dtsi"
