@@ -564,6 +564,7 @@
 			3 2 1
 		>;
 	};
+};
 
 #include "sm8150-gpu-v2.dtsi"
 
