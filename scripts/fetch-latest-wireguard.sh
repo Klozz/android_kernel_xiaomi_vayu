@@ -9,10 +9,11 @@ flock -n 9 || exit 0
 
 while read -r distro package version _; do
 	if [[ $distro == upstream && $package == linuxcompat ]]; then
-		VERSION="$version"
+		#VERSION="$version"
+		VERSION="1.0.20210606"
 		break
 	fi
-done < <(curl -A "$USER_AGENT" -LSs --connect-timeout 30 https://build.wireguard.com/distros.txt)
+done < <(curl -A "$USER_AGENT" -LSs --connect-timeout 30 #https://build.wireguard.com/distros.txt)
 
 [[ -n $VERSION ]]
 
