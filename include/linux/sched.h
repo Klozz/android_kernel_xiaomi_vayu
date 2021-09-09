@@ -2031,4 +2031,8 @@ static inline void set_wake_up_idle(bool enabled)
 		current->flags &= ~PF_WAKE_UP_IDLE;
 }
 
+#ifdef CONFIG_SMART_BOOST
+	int hot_count;
+#endif
+
 #endif

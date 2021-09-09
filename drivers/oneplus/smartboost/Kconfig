@@ -1,0 +1,11 @@
+config CONFIG_SMART_BOOST
+	default y
+	bool "SMART RAM BOOST"
+	help
+	 Pa hacer boost a la ram
+
+config CONFIG_SMART_BOOST_HELPER
+	default y
+	bool "SMART RAM BOOST"
+	help
+	 Pa hacer boost a la ram	 
