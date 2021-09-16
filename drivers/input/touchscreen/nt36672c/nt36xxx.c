@@ -30,6 +30,7 @@
 #include <linux/debugfs.h>
 #include "../spi-xiaomi-tp.h"
 #include <linux/init.h>
+#include <uapi/linux/sched/types.h>
 
 #include <linux/notifier.h>
 #ifdef CONFIG_DRM
