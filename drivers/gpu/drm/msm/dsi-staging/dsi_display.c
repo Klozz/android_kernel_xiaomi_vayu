@@ -7538,6 +7538,7 @@ int dsi_display_pre_commit(void *display,
 
 unsigned int dsi_panel_get_refresh_rate(void)
 {
+	sched_set_refresh_rate(cur_refresh_rate);
 	return READ_ONCE(cur_refresh_rate);
 }
 

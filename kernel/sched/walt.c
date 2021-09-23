@@ -3734,12 +3734,16 @@ unlock:
 void sched_set_refresh_rate(enum fps fps)
 {
 	if (HZ == 250 && sysctl_sched_dynamic_ravg_window_enable) {
-		if (fps > FPS90)
+		if (fps > FPS90) {
+			pr_err("[Yuki WALT-Disp] set 120fps WALT RAVG_Window\n");
 			display_sched_ravg_window_nr_ticks = 2;
-		else if (fps == FPS90)
+		} else if (fps == FPS90) {
 			display_sched_ravg_window_nr_ticks = 3;
-		else
+			pr_err("[Yuki WALT-Disp] set 90fps WALT RAVG_Window\n");
+		} else {
 			display_sched_ravg_window_nr_ticks = 5;
+			pr_err("[Yuki WALT-Disp] set 60fps WALT RAVG_Window\n");
+		}
 
 		sched_window_nr_ticks_change();
 	}
