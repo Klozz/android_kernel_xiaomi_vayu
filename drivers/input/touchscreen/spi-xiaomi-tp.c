@@ -168,6 +168,7 @@ static struct spi_driver touch_spi_drv = {
 		.name = "touch_xsfer",
 		.owner = THIS_MODULE,
 		.of_match_table = of_match_ptr(ts_match_tbl),
+	.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 
