@@ -1,5 +1,6 @@
 /*******************************************************************************
  * Copyright (C) 2015 Maxim Integrated Products, Inc., All Rights Reserved.
+ * Copyright (2021) Carlos 'klozz' Jesus , The XPerience Project
  *
  *******************************************************************************
  *
@@ -31,8 +32,8 @@
 #include <linux/regmap.h>
 #include <linux/random.h>
 
-#define ds_info	pr_err
-#define ds_dbg	pr_err
+#define ds_info	pr_info
+#define ds_dbg	pr_debug
 #define ds_err	pr_err
 #define ds_log	pr_err
 
@@ -63,7 +64,7 @@ unsigned char S_secret[32] = {
 unsigned char challenge[32] = {0x00};
 int auth_ANON = 1;
 int auth_BDCONST = 1;
-int pagenumber = 1;
+int pagenumber = 0;
 
 // maxim define
 int tm = 1;
@@ -74,6 +75,7 @@ unsigned char last_result_byte = RESULT_SUCCESS;
 unsigned char MANID[2] = {0x00};
 
 // mi add
+static struct mutex maxim_lock;
 unsigned char flag_mi_romid = 0;
 unsigned char flag_mi_status = 0;
 unsigned char flag_mi_page0_data = 0;
@@ -87,6 +89,37 @@ unsigned char mi_page1_data[16] = {0x00};
 unsigned char mi_counter[16] = {0x00};
 int mi_auth_result = 0x00;
 
+static void set_sched_affinity_to_current(void) {
+	long ret;
+	int current_cpu;
+
+	preempt_disable();
+	current_cpu = smp_processor_id();
+	ret = sched_setaffinity(CURRENT_DS28E16_TASK, cpumask_of(current_cpu));
+	preempt_enable();
+	if(ret) {
+		ds_info("Setting cpu affinity to current cpu failed(%ld) in %s.\n",
+									ret, __func__);
+	} else {
+		ds_info("Setting cpu affinity to current cpu(%d) in %s.\n",
+								current_cpu, __func__);
+	}
+}
+
+static void set_sched_affinity_to_all(void) {
+	long ret;
+	cpumask_t dstp;
+
+	cpumask_setall(&dstp);
+	ret = sched_setaffinity(CURRENT_DS28E16_TASK, &dstp);
+
+	if(ret) {
+		ds_info("Setting cpu Affinity to all valid cpus failed (%ld) in %s.\n",
+									ret, __func__);
+	} else {
+		ds_info("Setting cpu Affinity to all valid cpus %s.\n", __func__);
+	}
+}
 
 unsigned char crc_low_first(unsigned char *ptr, unsigned char len)
 {
@@ -346,30 +379,6 @@ int DS28E16_cmd_readMemory(int pg, unsigned char *data)
 	int length_byte = 2;
 	unsigned char pagenum = (unsigned char)pg & 0x03;
 
-	switch (pagenum)
-	{
-	case 0x00:
-		if (flag_mi_page0_data) {
-			memcpy(data, mi_page0_data, 16);
-			return DS_TRUE;
-		}
-		break;
-	case 0x01:
-		if (flag_mi_page1_data) {
-			memcpy(data, mi_page1_data, 16);
-			return DS_TRUE;
-		}
-		break;
-	case 0x02:
-		if (flag_mi_counter) {
-			memcpy(data, mi_counter, 16);
-			return DS_TRUE;
-		}
-		break;
-	default:
-		return DS_FALSE;
-	}
-
 	last_result_byte = RESULT_FAIL_NONE;
 
 	/*
@@ -386,6 +395,12 @@ int DS28E16_cmd_readMemory(int pg, unsigned char *data)
 	?<Stop>
 	*/
 
+	if (pg >= DS28E16_MAX_PAGE) {
+		ds_log("page(%d) data shouldnt be set.\n", pg);
+		return DS_FALSE;
+	}
+
+	mutex_lock(&maxim_lock);
 	write_buf[write_len++] = length_byte;
 	write_buf[write_len++] = CMD_READ_MEM;
 	write_buf[write_len++] = pagenum;
@@ -395,31 +410,26 @@ int DS28E16_cmd_readMemory(int pg, unsigned char *data)
 
 	if (DS28E16_standard_cmd_flow(write_buf, DELAY_DS28E16_EE_READ*tm,
 		read_buf, &read_len, write_len)) {
-		if (read_len == 33) {
-			last_result_byte = read_buf[0];
-			if (read_buf[0] == RESULT_SUCCESS) {
+
+	/* check result byte, implements result byte */
+	if (read_len == 33) {
+		last_result_byte = read_buf[0];
+		if (read_buf[0] == RESULT_SUCCESS) {
+			memcpy(data, &read_buf[1], 16);
+			mutex_unlock(&maxim_lock);
+			return DS_TRUE;
+		} else {
+			if (read_buf[0] == RESULT_FAIL_PROTECTION && pg == 2) {
 				memcpy(data, &read_buf[1], 16);
-				if (pagenum == 0x00) {
-					flag_mi_page0_data = 1;
-					memcpy(mi_page0_data, data, 16);
-				}
-				if (pagenum == 0x01) {
-					flag_mi_page1_data = 1;
-					memcpy(mi_page1_data, data, 16);
-				}
+				mutex_unlock(&maxim_lock);
 				return DS_TRUE;
-			} else {
-				if (read_buf[0] == 0x55 && pagenum == 2) {
-					memcpy(data, &read_buf[1], 16);
-					flag_mi_counter = 1;
-					memcpy(mi_counter, data, 16);
-					return DS_TRUE;
-				}
 			}
 		}
 	}
+}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -444,6 +454,12 @@ int DS28E16_cmd_writeMemory(int pg, unsigned char *data)
 	int len_byte = 18;
 	unsigned char pagenum = (unsigned char)pg & 0x03;
 
+	if (pg > DS28E16_MAX_USABLE_PAGE) {
+		ds_log("page(%d) data shouldnt be set.\n", pg);
+		return DS_FALSE;
+	}
+
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 	/*
 	?<Start, device address write>
@@ -467,27 +483,19 @@ int DS28E16_cmd_writeMemory(int pg, unsigned char *data)
 
 	if (DS28E16_standard_cmd_flow(write_buf, DELAY_DS28E16_EE_WRITE*tm,
 		read_buf, &read_len, write_len)) {
-		if (read_len == 1) {
-			last_result_byte = read_buf[0];
-			if (read_buf[0] == RESULT_SUCCESS) {
-				if (pagenum == 0x00) {
-					flag_mi_page0_data = 0;
-					memset(mi_page0_data, 0x00, 16);
-				}
-				if (pagenum == 0x01) {
-					flag_mi_page1_data = 0;
-					memset(mi_page0_data, 0x00, 16);
-				}
-				if (pagenum == 0x02) {
-					flag_mi_counter = 0;
-					memset(mi_counter, 0x00, 16);
-				}
-				return DS_TRUE;
-			}
+
+	/* check result byte */
+	if (read_len == 1) {
+		last_result_byte = read_buf[0];
+		if (read_buf[0] == RESULT_SUCCESS) {
+			mutex_unlock(&maxim_lock);
+			return DS_TRUE;
 		}
 	}
+}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -505,6 +513,7 @@ int DS28E16_cmd_decrementCounter(void)
 	int write_len = 0;
 	int read_len = 1;
 
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 	/*
 	?<Start, device address write>
@@ -523,12 +532,15 @@ int DS28E16_cmd_decrementCounter(void)
 	if (DS28E16_standard_cmd_flow(write_buf, 50, read_buf, &read_len, write_len)) {
 		if (read_len == 1) {
 			last_result_byte = read_buf[0];
-			if (read_buf[0] == RESULT_SUCCESS)
+			if (read_buf[0] == RESULT_SUCCESS) {
+				mutex_unlock(&maxim_lock);
 				return DS_TRUE;
+			}
 		}
 	}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -552,6 +564,7 @@ int DS28E16_cmd_setPageProtection(int page, unsigned char prot)
 	int read_len = 1;
 	int len_byte = 3;
 
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 	/*
 	?<Start, device address write>
@@ -576,12 +589,15 @@ int DS28E16_cmd_setPageProtection(int page, unsigned char prot)
 	DELAY_DS28E16_EE_WRITE*tm, read_buf, &read_len, write_len)) {
 		if (read_len == 1) {
 			last_result_byte = read_buf[0];
-			if (read_buf[0] == RESULT_SUCCESS)
+			if (read_buf[0] == RESULT_SUCCESS) {
+				mutex_unlock(&maxim_lock);
 				return DS_TRUE;
+			}
 		}
 	}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -593,6 +609,7 @@ int DS28E16_cmd_device_disable(int op, unsigned char *password)
 	int read_len = 1;
 	int length_byte = 10;
 
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 	/*
 	?<Start, device address write>
@@ -618,12 +635,15 @@ int DS28E16_cmd_device_disable(int op, unsigned char *password)
 	DELAY_DS28E16_EE_WRITE, read_buf, &read_len, write_len)) {
 		if (read_len == 1) {
 			last_result_byte = read_buf[0];
-			if (read_buf[0] == RESULT_SUCCESS)
+			if (read_buf[0] == RESULT_SUCCESS) {
+				mutex_unlock(&maxim_lock);
 				return DS_TRUE;
+			}
 		}
 	}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -631,9 +651,9 @@ int DS28E16_cmd_device_disable(int op, unsigned char *password)
 /// 'Compute and Read Page Authentication' command
 ///
 /// @param[in] anon - boolean parameter
-/// @param[in] pg - Page number   2,计数�? 0,page0; 1,page1;
+/// @param[in] pg - Page number   2,计数��? 0,page0; 1,page1;
 /// @param[in] challenge
-/// @param[out] hmac   返回的计算结�?2个字�?///
+/// @param[out] hmac   返回的计算结��?2个字��?///
 /// @return
 /// DS_TRUE - command successful @n
 /// DS_FALSE - command failed
@@ -646,7 +666,9 @@ unsigned char *challenge, unsigned char *hmac)
 	int write_len = 0;
 	int read_len = 33;
 	int len_byte = 35;
+	int i;
 
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 
 	write_buf[write_len++] = len_byte;
@@ -661,7 +683,7 @@ unsigned char *challenge, unsigned char *hmac)
 	write_len += 32;
 
 	ds_dbg("computeReadPageAuthen:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+	/*ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
 			write_buf[0], write_buf[1], write_buf[2], write_buf[3],
 			write_buf[4], write_buf[5], write_buf[6], write_buf[7],
 			write_buf[8], write_buf[9], write_buf[10], write_buf[11],
@@ -670,13 +692,16 @@ unsigned char *challenge, unsigned char *hmac)
 			write_buf[20], write_buf[21], write_buf[22], write_buf[23],
 			write_buf[24], write_buf[25], write_buf[26], write_buf[27],
 			write_buf[28], write_buf[29], write_buf[30], write_buf[31],
-			write_buf[32], write_buf[33], write_buf[34]);
+			write_buf[32], write_buf[33], write_buf[34]);*/
+			for (i = 0; i < 35; i++)
+				ds_dbg("%02x ", write_buf[i]);
+			ds_dbg("\n");
 
 	if (DS28E16_standard_cmd_flow(write_buf, DELAY_DS28E16_EE_WRITE, read_buf, &read_len, write_len)) {
 		last_result_byte = read_buf[0];
 		if (read_buf[0] == RESULT_SUCCESS) {
 			ds_dbg("hmac read_buf:\n");
-			ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+			/*ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
 			read_buf[0], read_buf[1], read_buf[2], read_buf[3],
 			read_buf[4], read_buf[5], read_buf[6], read_buf[7],
 			read_buf[8], read_buf[9], read_buf[10], read_buf[11],
@@ -684,10 +709,14 @@ unsigned char *challenge, unsigned char *hmac)
 			read_buf[16], read_buf[17], read_buf[18], read_buf[19],
 			read_buf[20], read_buf[21], read_buf[22], read_buf[23],
 			read_buf[24], read_buf[25], read_buf[26], read_buf[27],
-			read_buf[28], read_buf[29], read_buf[30], read_buf[31],read_buf[32]);
+			read_buf[28], read_buf[29], read_buf[30], read_buf[31],read_buf[32]);*/
+			for (i = 0; i < 33; i++)
+				ds_dbg("%02x ", read_buf[i]);
+			ds_dbg("\n");
+
 			memcpy(hmac, &read_buf[1], 32);
 			ds_dbg("hmac:\n");
-			ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+			/*ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
 			hmac[0], hmac[1], hmac[2], hmac[3],
 			hmac[4], hmac[5], hmac[6], hmac[7],
 			hmac[8], hmac[9], hmac[10], hmac[11],
@@ -695,12 +724,17 @@ unsigned char *challenge, unsigned char *hmac)
 			hmac[16], hmac[17], hmac[18], hmac[19],
 			hmac[20], hmac[21], hmac[22], hmac[23],
 			hmac[24], hmac[25], hmac[26], hmac[27],
-			hmac[28], hmac[29], hmac[30], hmac[31]);
+			hmac[28], hmac[29], hmac[30], hmac[31]);*/
+			for (i = 0; i < 32; i++)
+				ds_dbg("%02x ", hmac[i]);
+			ds_dbg("\n");
+			mutex_unlock(&maxim_lock);
 			return DS_TRUE;
 		}
 	}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -725,7 +759,9 @@ int pg, unsigned char *partial)
 	int read_len = 1;
 	int len_byte = 35;
 	int param = pg & 0x03;
+	int i;
 
+	mutex_lock(&maxim_lock);
 	last_result_byte = RESULT_FAIL_NONE;
 
 	write_buf[write_len++] = len_byte;
@@ -743,25 +779,21 @@ int pg, unsigned char *partial)
 	write_len += 32;
 
 	ds_dbg("computeS_Secret:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			write_buf[0], write_buf[1], write_buf[2], write_buf[3],
-			write_buf[4], write_buf[5], write_buf[6], write_buf[7],
-			write_buf[8], write_buf[9], write_buf[10], write_buf[11],
-			write_buf[12], write_buf[13], write_buf[14], write_buf[15],
-			write_buf[16], write_buf[17], write_buf[18], write_buf[19],
-			write_buf[20], write_buf[21], write_buf[22], write_buf[23],
-			write_buf[24], write_buf[25], write_buf[26], write_buf[27],
-			write_buf[28], write_buf[29], write_buf[30], write_buf[31],
-			write_buf[32], write_buf[33], write_buf[34]);
+	for (i = 0; i < 35; i++)
+		ds_dbg("%02x ", write_buf[i]);
+	ds_dbg("\n");
 
 	if (DS28E16_standard_cmd_flow(write_buf, DELAY_DS28E16_EE_WRITE,
 	read_buf, &read_len, write_len)) {
 		last_result_byte = read_buf[0];
-		if (read_buf[0] == RESULT_SUCCESS)
+		if (read_buf[0] == RESULT_SUCCESS) {
+			mutex_unlock(&maxim_lock);
 			return DS_TRUE;
+		}
 	}
 
 	ow_reset();
+	mutex_unlock(&maxim_lock);
 	return DS_FALSE;
 }
 
@@ -814,48 +846,24 @@ unsigned char *Challenge, unsigned char *Secret_Seeds, unsigned char *S_Secret)
 	ds_dbg("%02x %02x %02x %02x", anon, bdconst, S_Secret_PageNum, PageNum);
 
 	ds_dbg("Seeds:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			Secret_Seeds[0], Secret_Seeds[1], Secret_Seeds[2], Secret_Seeds[3],
-			Secret_Seeds[4], Secret_Seeds[5], Secret_Seeds[6], Secret_Seeds[7],
-			Secret_Seeds[8], Secret_Seeds[9], Secret_Seeds[10], Secret_Seeds[11],
-			Secret_Seeds[12], Secret_Seeds[13], Secret_Seeds[14], Secret_Seeds[15],
-			Secret_Seeds[16], Secret_Seeds[17], Secret_Seeds[18], Secret_Seeds[19],
-			Secret_Seeds[20], Secret_Seeds[21], Secret_Seeds[22], Secret_Seeds[23],
-			Secret_Seeds[24], Secret_Seeds[25], Secret_Seeds[26], Secret_Seeds[27],
-			Secret_Seeds[28], Secret_Seeds[29], Secret_Seeds[30], Secret_Seeds[31]);
+	for (i = 0; i < 32; i++)
+		ds_dbg("%02x ", Secret_Seeds[i]);
+	ds_dbg("\n");
 
 	ds_dbg("S_Secret:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			S_Secret[0], S_Secret[1], S_Secret[2], S_Secret[3],
-			S_Secret[4], S_Secret[5], S_Secret[6], S_Secret[7],
-			S_Secret[8], S_Secret[9], S_Secret[10], S_Secret[11],
-			S_Secret[12], S_Secret[13], S_Secret[14], S_Secret[15],
-			S_Secret[16], S_Secret[17], S_Secret[18], S_Secret[19],
-			S_Secret[20], S_Secret[21], S_Secret[22], S_Secret[23],
-			S_Secret[24], S_Secret[25], S_Secret[26], S_Secret[27],
-			S_Secret[28], S_Secret[29], S_Secret[30], S_Secret[31]);
+	for (i = 0; i < 32; i++)
+		ds_dbg("%02x ", S_Secret[i]);
+	ds_dbg("\n");
 
 	ds_dbg("Challenge:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			Challenge[0], Challenge[1], Challenge[2], Challenge[3],
-			Challenge[4], Challenge[5], Challenge[6], Challenge[7],
-			Challenge[8], Challenge[9], Challenge[10], Challenge[11],
-			Challenge[12], Challenge[13], Challenge[14], Challenge[15],
-			Challenge[16], Challenge[17], Challenge[18], Challenge[19],
-			Challenge[20], Challenge[21], Challenge[22], Challenge[23],
-			Challenge[24], Challenge[25], Challenge[26], Challenge[27],
-			Challenge[28], Challenge[29], Challenge[30], Challenge[31]);
+	for (i = 0; i < 32; i++)
+		ds_dbg("%02x ", Challenge[i]);
+	ds_dbg("\n");
 
 	ds_dbg("MAC_Read_Value:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			MAC_Read_Value[0], MAC_Read_Value[1], MAC_Read_Value[2], MAC_Read_Value[3],
-			MAC_Read_Value[4], MAC_Read_Value[5], MAC_Read_Value[6], MAC_Read_Value[7],
-			MAC_Read_Value[8], MAC_Read_Value[9], MAC_Read_Value[10], MAC_Read_Value[11],
-			MAC_Read_Value[12], MAC_Read_Value[13], MAC_Read_Value[14], MAC_Read_Value[15],
-			MAC_Read_Value[16], MAC_Read_Value[17], MAC_Read_Value[18], MAC_Read_Value[19],
-			MAC_Read_Value[20], MAC_Read_Value[21], MAC_Read_Value[22], MAC_Read_Value[23],
-			MAC_Read_Value[24], MAC_Read_Value[25], MAC_Read_Value[26], MAC_Read_Value[27],
-			MAC_Read_Value[28], MAC_Read_Value[29], MAC_Read_Value[30], MAC_Read_Value[31]);
+	for (i = 0; i < 32; i++)
+		ds_dbg("%02x ", MAC_Read_Value[i]);
+	ds_dbg("\n");
 
 	// read the page data
 	flag = ds28el16_get_page_data_retry(PageNum, PageData);
@@ -895,45 +903,14 @@ unsigned char *Challenge, unsigned char *Secret_Seeds, unsigned char *S_Secret)
 	sha3_256_hmac(S_Secret, 32, MAC_Computer_Datainput, msg_len, CAL_MAC);
 
 	ds_dbg("host data:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			MAC_Computer_Datainput[0], MAC_Computer_Datainput[1], MAC_Computer_Datainput[2],
-			MAC_Computer_Datainput[3], MAC_Computer_Datainput[4], MAC_Computer_Datainput[5],
-			MAC_Computer_Datainput[6], MAC_Computer_Datainput[7], MAC_Computer_Datainput[8],
-			MAC_Computer_Datainput[9], MAC_Computer_Datainput[10], MAC_Computer_Datainput[11],
-			MAC_Computer_Datainput[12], MAC_Computer_Datainput[13], MAC_Computer_Datainput[14],
-			MAC_Computer_Datainput[15],	MAC_Computer_Datainput[16], MAC_Computer_Datainput[17],
-			MAC_Computer_Datainput[18], MAC_Computer_Datainput[19], MAC_Computer_Datainput[20],
-			MAC_Computer_Datainput[21], MAC_Computer_Datainput[22], MAC_Computer_Datainput[23],
-			MAC_Computer_Datainput[24], MAC_Computer_Datainput[25], MAC_Computer_Datainput[26],
-			MAC_Computer_Datainput[27], MAC_Computer_Datainput[28], MAC_Computer_Datainput[29],
-			MAC_Computer_Datainput[30], MAC_Computer_Datainput[31],	MAC_Computer_Datainput[32],
-			MAC_Computer_Datainput[33], MAC_Computer_Datainput[34], MAC_Computer_Datainput[35],
-			MAC_Computer_Datainput[36], MAC_Computer_Datainput[37], MAC_Computer_Datainput[38],
-			MAC_Computer_Datainput[39],	MAC_Computer_Datainput[40], MAC_Computer_Datainput[41],
-			MAC_Computer_Datainput[42], MAC_Computer_Datainput[43], MAC_Computer_Datainput[44],
-			MAC_Computer_Datainput[45], MAC_Computer_Datainput[46], MAC_Computer_Datainput[47],
-			MAC_Computer_Datainput[48], MAC_Computer_Datainput[49], MAC_Computer_Datainput[50],
-			MAC_Computer_Datainput[51], MAC_Computer_Datainput[52], MAC_Computer_Datainput[53],
-			MAC_Computer_Datainput[54], MAC_Computer_Datainput[55], MAC_Computer_Datainput[56],
-			MAC_Computer_Datainput[57], MAC_Computer_Datainput[58], MAC_Computer_Datainput[59],
-			MAC_Computer_Datainput[60], MAC_Computer_Datainput[61], MAC_Computer_Datainput[62],
-			MAC_Computer_Datainput[63], MAC_Computer_Datainput[64], MAC_Computer_Datainput[65],
-			MAC_Computer_Datainput[66], MAC_Computer_Datainput[67], MAC_Computer_Datainput[68],
-			MAC_Computer_Datainput[69], MAC_Computer_Datainput[70], MAC_Computer_Datainput[71],
-			MAC_Computer_Datainput[72], MAC_Computer_Datainput[73], MAC_Computer_Datainput[74],
-			MAC_Computer_Datainput[75], MAC_Computer_Datainput[76], MAC_Computer_Datainput[77],
-			MAC_Computer_Datainput[78], MAC_Computer_Datainput[79]);
+	for (i = 0; i < 80; i++)
+		ds_dbg("%02x ", MAC_Computer_Datainput[i]);
+	ds_dbg("\n");
 
 	ds_dbg("host mac:\n");
-	ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			CAL_MAC[0], CAL_MAC[1], CAL_MAC[2], CAL_MAC[3],
-			CAL_MAC[4], CAL_MAC[5], CAL_MAC[6], CAL_MAC[7],
-			CAL_MAC[8], CAL_MAC[9], CAL_MAC[10], CAL_MAC[11],
-			CAL_MAC[12], CAL_MAC[13], CAL_MAC[14], CAL_MAC[15],
-			CAL_MAC[16], CAL_MAC[17], CAL_MAC[18], CAL_MAC[19],
-			CAL_MAC[20], CAL_MAC[21], CAL_MAC[22], CAL_MAC[23],
-			CAL_MAC[24], CAL_MAC[25], CAL_MAC[26], CAL_MAC[27],
-			CAL_MAC[28], CAL_MAC[29], CAL_MAC[30], CAL_MAC[31]);
+	for (i = 0; i < 32; i++)
+		ds_dbg("%02x ", CAL_MAC[i]);
+	ds_dbg("\n");
 
 	for (i = 0; i < 32; i++) {
 		if (CAL_MAC[i] != MAC_Read_Value[i])
@@ -962,14 +939,19 @@ static int ds28el16_Read_RomID_retry(unsigned char *RomID)
 	int i;
 	unsigned char data[50];
 
+	// set cpu Affinity
+	set_sched_affinity_to_current();
 	for (i = 0; i < GET_ROM_ID_RETRY; i++) {
 		ds_info("read rom id communication start %d...\n", i);
 		if (DS28E16_cmd_readStatus(data) == DS_TRUE) {
-			if (Read_RomID(RomID) == DS_TRUE)
+			if (Read_RomID(RomID) == DS_TRUE) {
+				set_sched_affinity_to_all();
 				return DS_TRUE;
+			}
 		}
 	}
 	ds_log("ds28el16_Read_RomID_retry fail\n");
+	set_sched_affinity_to_all();
 	return DS_FALSE;
 }
 
@@ -977,13 +959,17 @@ static int ds28el16_get_page_status_retry(unsigned char *data)
 {
 	int i;
 
+	set_sched_affinity_to_current();
 	for (i = 0; i < GET_BLOCK_STATUS_RETRY; i++) {
 		ds_info("read page status communication start... %d\n", i);
 
-		if (DS28E16_cmd_readStatus(data) == DS_TRUE)
+		if (DS28E16_cmd_readStatus(data) == DS_TRUE) {
+			set_sched_affinity_to_all();
 			return DS_TRUE;
+		}
 	}
 
+	set_sched_affinity_to_all();
 	return DS_FALSE;
 }
 
@@ -1005,37 +991,37 @@ static int ds28el16_set_page_status_retry(unsigned char page, unsigned char stat
 
 static int ds28el16_get_page_data_retry(int page, unsigned char *data)
 {
-	int i;
+	int i, j;
 
 	if (page >= MAX_PAGENUM)
 		return DS_FALSE;
 
+	set_sched_affinity_to_current();
 	for (i = 0; i < GET_USER_MEMORY_RETRY; i++) {
 		ds_dbg("read page data communication start... %d\n", i);
 
 		if (DS28E16_cmd_readMemory(page, data) == DS_TRUE) {
 			ds_dbg("page number is %d\n", page);
 			ds_dbg("page data:\n");
-			ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			data[0], data[1], data[2], data[3],
-			data[4], data[5], data[6], data[7],
-			data[8], data[9], data[10], data[11],
-			data[12], data[13], data[14], data[15]);
+			for (j = 0; j < 16; j++)
+				ds_dbg("%02x ", data[j]);
+			ds_dbg("\n");
+
 			ds_dbg("flag_mi_page0_data is %d\n", flag_mi_page0_data);
 			ds_dbg("mi_page0_data data:\n");
-			ds_dbg("%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			mi_page0_data[0], mi_page0_data[1], mi_page0_data[2], mi_page0_data[3],
-			mi_page0_data[4], mi_page0_data[5], mi_page0_data[6], mi_page0_data[7],
-			mi_page0_data[8], mi_page0_data[9], mi_page0_data[10], mi_page0_data[11],
-			mi_page0_data[12], mi_page0_data[13], mi_page0_data[14], mi_page0_data[15]);
+			for (j = 0; j < 16; j++)
+				ds_dbg("%02x ", mi_page0_data[j]);
+			ds_dbg("\n");
+
 			ds_dbg("flag_mi_page1_data is %d\n", flag_mi_page1_data);
 			ds_dbg("mi_page1_data data:\n");
-			ds_dbg("%%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-			mi_page1_data[0], mi_page1_data[1], mi_page1_data[2], mi_page1_data[3],
-			mi_page1_data[4], mi_page1_data[5], mi_page1_data[6], mi_page1_data[7],
-			mi_page1_data[8], mi_page1_data[9], mi_page1_data[10], mi_page1_data[11],
-			mi_page1_data[12], mi_page1_data[13], mi_page1_data[14], mi_page1_data[15]);
+			ds_dbg("mi_page1_data data:\n");
+			for (j = 0; j < 16; j++)
+				ds_dbg("%02x ", mi_page1_data[j]);
+			ds_dbg("\n");
+
 			ds_dbg("flag_mi_counter is %d\n", flag_mi_counter);
+			set_sched_affinity_to_all();
 			return DS_TRUE;
 		}
 	}
@@ -1692,7 +1678,7 @@ static void authentic_work(struct work_struct *work)
 	if (pval.intval != true) {
 		retry_authentic++;
 		if (retry_authentic < AUTHENTIC_COUNT_MAX) {
-			ds_log("battery authentic work begin to restart, retry = %d\n", retry_authentic);
+			ds_log("battery authentic work begin to restart.\n");
 			schedule_delayed_work(&ds28e16_data->authentic_work,
 				msecs_to_jiffies(authentic_period_ms));
 		}
@@ -1742,6 +1728,7 @@ static int ds28e16_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	mutex_init(&maxim_lock);
 	ds28e16_data->dev = &pdev->dev;
 	ds28e16_data->pdev = pdev;
 	platform_set_drvdata(pdev, ds28e16_data);
@@ -1840,5 +1827,6 @@ module_init(ds28e16_init);
 module_exit(ds28e16_exit);
 
 MODULE_AUTHOR("xiaomi Inc.");
+MODULE_AUTHOR("Carlos 'klozz' jesus");
 MODULE_DESCRIPTION("ds28e16 driver");
 MODULE_LICENSE("GPL");

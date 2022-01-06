@@ -63,6 +63,9 @@
 #define SECRET_PAGE						0x03
 #define MAX_PAGENUM						0x04
 
+#define DS28E16_MAX_PAGE			3
+#define DS28E16_MAX_USABLE_PAGE		1
+
 #define ANONYMOUS						1
 
 //retry times config
@@ -80,6 +83,8 @@
 #define FAMILY_CODE						0x9f
 #define CUSTOM_ID_MSB					0x04
 #define CUSTOM_ID_LSB					0xF0
+
+#define CURRENT_DS28E16_TASK 0
 
 extern unsigned char last_result_byte;
 
